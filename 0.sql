@@ -1,0 +1,111 @@
+-- One Metabase question. Required Text variable ref_batch_id. Example 1795719244248.
+WITH sessions AS (
+ SELECT s.session_id, s.journey_id, j.name AS journey,
+        CASE UPPER(TRIM(s.channel)) WHEN 'WA' THEN 'WHATSAPP'
+             ELSE COALESCE(NULLIF(UPPER(TRIM(s.channel)),''),'UNKNOWN') END AS channel,
+        s.status, s.first_opened_at, s.verified_at, s.started_at,
+        s.current_node_id, s.entry_reason_code, s.conclusion_code
+ FROM cern.chat_session s
+ LEFT JOIN cern.chat_journey j ON j.journey_id = s.journey_id
+ WHERE s.ref_batch_id = {{ref_batch_id}}
+)
+SELECT s.journey, s.channel, s.entry_reason_code, s.conclusion_code,
+       n.node_code, n.conclusion_code AS node_conclusion, COUNT(*) AS sessions
+FROM sessions s
+LEFT JOIN cern.chat_node n ON n.node_id=s.current_node_id AND n.journey_id=s.journey_id
+GROUP BY 1,2,3,4,5,6
+ORDER BY 1,2,7 DESC;
+
+
+-- One Metabase question. Required Text variable ref_batch_id. Example 1795719244248.
+WITH sessions AS (
+ SELECT s.session_id, s.journey_id, j.name AS journey,
+        CASE UPPER(TRIM(s.channel)) WHEN 'WA' THEN 'WHATSAPP'
+             ELSE COALESCE(NULLIF(UPPER(TRIM(s.channel)),''),'UNKNOWN') END AS channel,
+        s.status, s.first_opened_at, s.verified_at, s.started_at,
+        s.current_node_id, s.entry_reason_code, s.conclusion_code
+ FROM cern.chat_session s
+ LEFT JOIN cern.chat_journey j ON j.journey_id = s.journey_id
+ WHERE s.ref_batch_id = {{ref_batch_id}}
+)
+SELECT journey, channel, COUNT(*) AS "Sessions",
+ COUNT(*) FILTER (WHERE status='NOT_STARTED') AS "Not started",
+ COUNT(*) FILTER (WHERE status='IN_PROGRESS') AS "In progress",
+ COUNT(*) FILTER (WHERE status='COMPLETED') AS "Completed",
+ COUNT(*) FILTER (WHERE status IS NULL OR status NOT IN ('NOT_STARTED','IN_PROGRESS','COMPLETED')) AS "Other status",
+ COUNT(first_opened_at) AS "Opened link",
+ COUNT(verified_at) AS "Mobile verified",
+ COUNT(started_at) AS "Started chat",
+ ROUND(100.0 * COUNT(*) FILTER (WHERE status='COMPLETED' AND started_at IS NOT NULL)
+       / NULLIF(COUNT(started_at),0),2) AS "Completed among started (%)"
+FROM sessions GROUP BY 1,2 ORDER BY 1,2;
+
+
+-- One Metabase question. Required Text variable ref_batch_id. Example 1795719244248.
+WITH sessions AS (
+ SELECT s.session_id, s.journey_id, j.name AS journey,
+        CASE UPPER(TRIM(s.channel)) WHEN 'WA' THEN 'WHATSAPP'
+             ELSE COALESCE(NULLIF(UPPER(TRIM(s.channel)),''),'UNKNOWN') END AS channel,
+        s.status, s.first_opened_at, s.verified_at, s.started_at,
+        s.current_node_id, s.entry_reason_code, s.conclusion_code
+ FROM cern.chat_session s
+ LEFT JOIN cern.chat_journey j ON j.journey_id = s.journey_id
+ WHERE s.ref_batch_id = {{ref_batch_id}}
+)
+SELECT s.journey, s.channel, s.status, e.event_type,
+ COUNT(e.session_id) AS "Event records", COUNT(DISTINCT s.session_id) AS "Sessions"
+FROM sessions s LEFT JOIN cern.chat_event e ON e.session_id=s.session_id
+GROUP BY 1,2,3,4 ORDER BY 1,2,3,4;
+
+
+-- One Metabase question. Required Text variable ref_batch_id. Example 1795719244248.
+WITH sessions AS (
+ SELECT s.session_id, s.journey_id, j.name AS journey,
+        CASE UPPER(TRIM(s.channel)) WHEN 'WA' THEN 'WHATSAPP'
+             ELSE COALESCE(NULLIF(UPPER(TRIM(s.channel)),''),'UNKNOWN') END AS channel,
+        s.status, s.first_opened_at, s.verified_at, s.started_at,
+        s.current_node_id, s.entry_reason_code, s.conclusion_code
+ FROM cern.chat_session s
+ LEFT JOIN cern.chat_journey j ON j.journey_id = s.journey_id
+ WHERE s.ref_batch_id = {{ref_batch_id}}
+),
+visits AS (
+ SELECT s.session_id, s.journey, s.channel, n.node_code
+ FROM sessions s JOIN cern.chat_node_history h ON h.session_id=s.session_id
+ JOIN cern.chat_node n ON n.node_id=h.node_id AND n.journey_id=s.journey_id
+ WHERE s.journey IN ('NOT_MET_AMB','NOT_MET_AMB_DYNAMIC')
+ UNION
+ SELECT s.session_id, s.journey, s.channel, n.node_code
+ FROM sessions s JOIN cern.chat_node n ON n.node_id=s.current_node_id AND n.journey_id=s.journey_id
+ WHERE s.journey IN ('NOT_MET_AMB','NOT_MET_AMB_DYNAMIC')
+)
+-- UNION counts each session once per node. Options can overlap across visits.
+SELECT s.journey,s.channel,
+ COUNT(DISTINCT s.session_id) AS "Sessions",
+ COUNT(*) FILTER (WHERE node_code='INTRO') AS "Introduction",
+ CASE WHEN s.journey='NOT_MET_AMB_DYNAMIC' THEN COUNT(*) FILTER (WHERE node_code='ADD_MONEY_MENU') END AS "Reached options menu",
+ COUNT(DISTINCT s.session_id) FILTER (WHERE node_code IN ('END_PAY_NOW','END_MONEY_COMING','END_UNAWARE','END_LOW_USE')) AS "Reached any listed outcome",
+ CASE WHEN s.journey='NOT_MET_AMB_DYNAMIC' THEN COUNT(*) FILTER (WHERE node_code='END_PAY_NOW') END AS "Add money now",
+ COUNT(*) FILTER (WHERE node_code='END_MONEY_COMING') AS "Money is coming soon",
+ COUNT(*) FILTER (WHERE node_code='END_UNAWARE') AS "Unaware of requirement",
+ COUNT(*) FILTER (WHERE node_code='END_LOW_USE') AS "Rarely use this account",
+ COUNT(*) FILTER (WHERE v.session_id IS NULL) AS "No matched node"
+FROM sessions s LEFT JOIN visits v ON v.session_id=s.session_id
+WHERE s.journey IN ('NOT_MET_AMB','NOT_MET_AMB_DYNAMIC')
+GROUP BY 1,2 ORDER BY 1,2;
+
+
+-- One Metabase question. Required Text variable ref_batch_id. Example 1795719244248.
+WITH channels(channel) AS (VALUES ('SMS'),('EMAIL'),('WHATSAPP')),
+requests AS (
+ SELECT CASE UPPER(TRIM(channel)) WHEN 'WA' THEN 'WHATSAPP'
+        ELSE COALESCE(NULLIF(UPPER(TRIM(channel)),''),'UNKNOWN') END AS channel,
+        status, customer_account_no
+ FROM cern.customer_communication_request WHERE ref_batch_id={{ref_batch_id}}
+)
+SELECT channel, COUNT(r.channel) AS "Requests",
+ COUNT(*) FILTER (WHERE status='SENT') AS "Messages sent",
+ COUNT(DISTINCT customer_account_no) FILTER (WHERE status='SENT') AS "Accounts sent",
+ ROUND(100.0 * COUNT(*) FILTER (WHERE status='SENT') / NULLIF(COUNT(r.channel),0),2) AS "Send success (%)"
+FROM channels FULL JOIN requests r USING(channel)
+GROUP BY 1 ORDER BY 1;
