@@ -59,40 +59,182 @@ GROUP BY 1,2,3,4 ORDER BY 1,2,3,4;
 
 
 -- One Metabase question. Required Text variable ref_batch_id. Example 1795719244248.
+-- 04. Journey Node Drop-off and Customer Choices
+
 WITH sessions AS (
- SELECT s.session_id, s.journey_id, j.name AS journey,
-        CASE UPPER(TRIM(s.channel)) WHEN 'WA' THEN 'WHATSAPP'
-             ELSE COALESCE(NULLIF(UPPER(TRIM(s.channel)),''),'UNKNOWN') END AS channel,
-        s.status, s.first_opened_at, s.verified_at, s.started_at,
-        s.current_node_id, s.entry_reason_code, s.conclusion_code
- FROM cern.chat_session s
- LEFT JOIN cern.chat_journey j ON j.journey_id = s.journey_id
- WHERE s.ref_batch_id = {{ref_batch_id}}
+
+    SELECT
+        s.session_id,
+        s.journey_id,
+        j.name AS journey,
+
+        CASE
+            WHEN UPPER(TRIM(s.channel)) = 'WA'
+                THEN 'WHATSAPP'
+            ELSE COALESCE(
+                NULLIF(UPPER(TRIM(s.channel)), ''),
+                'UNKNOWN'
+            )
+        END AS channel,
+
+        s.status,
+        s.started_at,
+        s.current_node_id
+
+    FROM cern.chat_session s
+
+    LEFT JOIN cern.chat_journey j
+        ON j.journey_id = s.journey_id
+
+    WHERE s.ref_batch_id = {{ref_batch_id}}
+
+    AND j.name IN (
+        'NOT_MET_AMB',
+        'NOT_MET_AMB_DYNAMIC'
+    )
 ),
+
+-- Historical and current nodes visited by each session
+
 visits AS (
- SELECT s.session_id, s.journey, s.channel, n.node_code
- FROM sessions s JOIN cern.chat_node_history h ON h.session_id=s.session_id
- JOIN cern.chat_node n ON n.node_id=h.node_id AND n.journey_id=s.journey_id
- WHERE s.journey IN ('NOT_MET_AMB','NOT_MET_AMB_DYNAMIC')
- UNION
- SELECT s.session_id, s.journey, s.channel, n.node_code
- FROM sessions s JOIN cern.chat_node n ON n.node_id=s.current_node_id AND n.journey_id=s.journey_id
- WHERE s.journey IN ('NOT_MET_AMB','NOT_MET_AMB_DYNAMIC')
+
+    SELECT
+        s.session_id,
+        n.node_code
+
+    FROM sessions s
+
+    JOIN cern.chat_node_history h
+        ON h.session_id = s.session_id
+
+    JOIN cern.chat_node n
+        ON n.node_id = h.node_id
+        AND n.journey_id = s.journey_id
+
+    UNION
+
+    SELECT
+        s.session_id,
+        n.node_code
+
+    FROM sessions s
+
+    JOIN cern.chat_node n
+        ON n.node_id = s.current_node_id
+        AND n.journey_id = s.journey_id
+),
+
+-- Consolidate visited nodes into one record per session
+
+session_nodes AS (
+
+    SELECT
+        session_id,
+
+        BOOL_OR(node_code = 'INTRO')
+            AS intro,
+
+        BOOL_OR(node_code = 'ADD_MONEY_MENU')
+            AS options_menu,
+
+        BOOL_OR(node_code = 'END_PAY_NOW')
+            AS pay_now,
+
+        BOOL_OR(node_code = 'END_MONEY_COMING')
+            AS money_coming,
+
+        BOOL_OR(node_code = 'END_UNAWARE')
+            AS unaware,
+
+        BOOL_OR(node_code = 'END_LOW_USE')
+            AS low_usage,
+
+        BOOL_OR(
+            node_code IN (
+                'END_PAY_NOW',
+                'END_MONEY_COMING',
+                'END_UNAWARE',
+                'END_LOW_USE'
+            )
+        ) AS selected_option
+
+    FROM visits
+
+    GROUP BY session_id
 )
--- UNION counts each session once per node. Options can overlap across visits.
-SELECT s.journey,s.channel,
- COUNT(DISTINCT s.session_id) AS "Sessions",
- COUNT(*) FILTER (WHERE node_code='INTRO') AS "Introduction",
- CASE WHEN s.journey='NOT_MET_AMB_DYNAMIC' THEN COUNT(*) FILTER (WHERE node_code='ADD_MONEY_MENU') END AS "Reached options menu",
- COUNT(DISTINCT s.session_id) FILTER (WHERE node_code IN ('END_PAY_NOW','END_MONEY_COMING','END_UNAWARE','END_LOW_USE')) AS "Reached any listed outcome",
- CASE WHEN s.journey='NOT_MET_AMB_DYNAMIC' THEN COUNT(*) FILTER (WHERE node_code='END_PAY_NOW') END AS "Add money now",
- COUNT(*) FILTER (WHERE node_code='END_MONEY_COMING') AS "Money is coming soon",
- COUNT(*) FILTER (WHERE node_code='END_UNAWARE') AS "Unaware of requirement",
- COUNT(*) FILTER (WHERE node_code='END_LOW_USE') AS "Rarely use this account",
- COUNT(*) FILTER (WHERE v.session_id IS NULL) AS "No matched node"
-FROM sessions s LEFT JOIN visits v ON v.session_id=s.session_id
-WHERE s.journey IN ('NOT_MET_AMB','NOT_MET_AMB_DYNAMIC')
-GROUP BY 1,2 ORDER BY 1,2;
+
+-- Channel-wise customer journey funnel
+
+SELECT
+
+    s.journey AS "Journey",
+
+    s.channel AS "Channel",
+
+    COUNT(*) AS "Total Sessions",
+
+    COUNT(*) FILTER (
+        WHERE s.status = 'NOT_STARTED'
+    ) AS "Not Started",
+
+    COUNT(*) FILTER (
+        WHERE sn.intro
+    ) AS "Introduction Viewed",
+
+    COUNT(*) FILTER (
+        WHERE sn.options_menu
+    ) AS "Reached Options Menu",
+
+    COUNT(*) FILTER (
+        WHERE sn.selected_option
+    ) AS "Chose Any Option",
+
+    COUNT(*) FILTER (
+        WHERE sn.pay_now
+    ) AS "Add Money Now",
+
+    COUNT(*) FILTER (
+        WHERE sn.money_coming
+    ) AS "Money Is Coming Soon",
+
+    COUNT(*) FILTER (
+        WHERE sn.unaware
+    ) AS "Unaware of Requirement",
+
+    COUNT(*) FILTER (
+        WHERE sn.low_usage
+    ) AS "Rarely Use This Account",
+
+    COUNT(*) FILTER (
+        WHERE s.started_at IS NOT NULL
+        AND sn.selected_option IS NOT TRUE
+    ) AS "Started Without Selection",
+
+    COUNT(*) FILTER (
+        WHERE sn.session_id IS NULL
+    ) AS "No Journey Node Recorded",
+
+    ROUND(
+        100.0 * COUNT(*) FILTER (
+            WHERE sn.selected_option
+            AND s.started_at IS NOT NULL
+        )
+        / NULLIF(COUNT(s.started_at), 0),
+        2
+    ) AS "Option Selection Rate (%)"
+
+FROM sessions s
+
+LEFT JOIN session_nodes sn
+    ON sn.session_id = s.session_id
+
+GROUP BY
+    s.journey,
+    s.channel
+
+ORDER BY
+    s.journey,
+    s.channel;
 
 
 -- One Metabase question. Required Text variable ref_batch_id. Example 1795719244248.
