@@ -375,3 +375,59 @@ GROUP BY
 ORDER BY
     journey,
     channel;
+
+
+--1A
+
+-- 01A. Sessions Without Recorded Customer Choices
+
+SELECT
+
+    s.channel,
+
+    s.status,
+
+    COUNT(*) AS "Total Sessions",
+
+    COUNT(s.first_opened_at)
+        AS "Link Opened",
+
+    COUNT(*) FILTER (
+        WHERE s.first_opened_at IS NULL
+    ) AS "Link Not Opened",
+
+    COUNT(s.verified_at)
+        AS "Mobile Verified",
+
+    COUNT(s.started_at)
+        AS "Journey Started",
+
+    COUNT(*) FILTER (
+        WHERE s.first_opened_at IS NOT NULL
+        AND s.verified_at IS NULL
+    ) AS "Opened Without Verification",
+
+    COUNT(*) FILTER (
+        WHERE s.current_node_id IS NOT NULL
+    ) AS "Unmatched Node Reference"
+
+FROM cern.chat_session s
+
+LEFT JOIN cern.chat_node n
+    ON n.node_id = s.current_node_id
+    AND n.journey_id = s.journey_id
+
+WHERE s.ref_batch_id = {{ref_batch_id}}
+
+AND s.entry_reason_code IS NULL
+AND s.conclusion_code IS NULL
+AND n.node_code IS NULL
+AND n.conclusion_code IS NULL
+
+GROUP BY
+    s.channel,
+    s.status
+
+ORDER BY
+    s.channel,
+    s.status;
