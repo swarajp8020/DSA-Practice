@@ -109,3 +109,127 @@ SELECT channel, COUNT(r.channel) AS "Requests",
  ROUND(100.0 * COUNT(*) FILTER (WHERE status='SENT') / NULLIF(COUNT(r.channel),0),2) AS "Send success (%)"
 FROM channels FULL JOIN requests r USING(channel)
 GROUP BY 1 ORDER BY 1;
+
+
+--q6:
+WITH session_base AS (
+
+    SELECT
+        s.ref_batch_id,
+        s.session_id,
+        j.name AS journey,
+
+        CASE
+            WHEN UPPER(TRIM(s.channel)) = 'WA'
+                THEN 'WHATSAPP'
+            ELSE UPPER(TRIM(s.channel))
+        END AS channel,
+
+        s.status,
+        s.first_opened_at,
+        s.verified_at,
+        s.started_at,
+
+        UPPER(TRIM(s.conclusion_code))
+            AS conclusion_code
+
+    FROM cern.chat_session s
+
+    JOIN cern.chat_journey j
+        ON s.journey_id = j.journey_id
+
+    WHERE s.ref_batch_id = {{ref_batch_id}}
+
+    AND j.name IN (
+        'NOT_MET_AMB',
+        'NOT_MET_AMB_DYNAMIC'
+    )
+)
+
+SELECT
+
+    journey AS "Journey",
+
+    channel AS "Channel",
+
+    COUNT(*) AS "Total Sessions",
+
+    COUNT(first_opened_at)
+        AS "Link Clicked",
+
+    COUNT(verified_at)
+        AS "Mobile Number Verified",
+
+    COUNT(started_at)
+        AS "Journey Started",
+
+    COUNT(*) FILTER (
+        WHERE status = 'NOT_STARTED'
+    ) AS "Not Started",
+
+    COUNT(*) FILTER (
+        WHERE status = 'IN_PROGRESS'
+    ) AS "In Progress",
+
+    COUNT(*) FILTER (
+        WHERE status = 'COMPLETED'
+    ) AS "Journey Completed",
+
+    COUNT(*) FILTER (
+        WHERE conclusion_code IN (
+            'PAY_NOW',
+            'MONEY_COMING_SOON',
+            'UNAWARE_OF_REQUIREMENT',
+            'LOW_ACCOUNT_USE'
+        )
+    ) AS "Chose Any Option",
+
+    COUNT(*) FILTER (
+        WHERE conclusion_code = 'PAY_NOW'
+    ) AS "Add Money Now",
+
+    COUNT(*) FILTER (
+        WHERE conclusion_code = 'MONEY_COMING_SOON'
+    ) AS "Money Is Coming Soon",
+
+    COUNT(*) FILTER (
+        WHERE conclusion_code = 'UNAWARE_OF_REQUIREMENT'
+    ) AS "Unaware of Requirement",
+
+    COUNT(*) FILTER (
+        WHERE conclusion_code = 'LOW_ACCOUNT_USE'
+    ) AS "Rarely Use This Account",
+
+    ROUND(
+        100.0 * COUNT(first_opened_at)
+        / NULLIF(COUNT(*), 0),
+        2
+    ) AS "Link Open Rate (%)",
+
+    ROUND(
+        100.0 * COUNT(*) FILTER (
+            WHERE verified_at IS NOT NULL
+              AND first_opened_at IS NOT NULL
+        )
+        / NULLIF(COUNT(first_opened_at), 0),
+        2
+    ) AS "Verification Rate (%)",
+
+    ROUND(
+        100.0 * COUNT(*) FILTER (
+            WHERE status = 'COMPLETED'
+              AND started_at IS NOT NULL
+        )
+        / NULLIF(COUNT(started_at), 0),
+        2
+    ) AS "Journey Completion Rate (%)"
+
+FROM session_base
+
+GROUP BY
+    journey,
+    channel
+
+ORDER BY
+    journey,
+    channel;
