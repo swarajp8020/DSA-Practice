@@ -89,3 +89,96 @@ SELECT g.journey, g.channel,
        COALESCE(r."Multiple outcomes",0) AS "Multiple outcomes"
 FROM grid g LEFT JOIN results r ON r.journey=g.journey AND r.channel=g.channel
 ORDER BY g.journey, CASE g.channel WHEN 'SMS' THEN 1 WHEN 'EMAIL' THEN 2 WHEN 'WHATSAPP' THEN 3 ELSE 4 END;
+
+--Q1
+--validate business date
+
+SELECT
+    s.ref_batch_id,
+    j.name AS use_case,
+    s.business_dt,
+    s.status,
+    COUNT(*) AS total_sessions
+FROM cern.chat_session s
+JOIN cern.chat_journey j
+    ON j.journey_id = s.journey_id
+WHERE s.ref_batch_id = '1788764663895'
+  AND j.name = 'NOT_MET_AMB'
+GROUP BY
+    s.ref_batch_id,
+    j.name,
+    s.business_dt,
+    s.status
+ORDER BY s.business_dt, s.status;
+
+--q2
+SELECT
+    s.channel AS session_channel,
+    r.channel AS request_channel,
+    CASE
+        WHEN r.id IS NULL THEN 'REQUEST NOT FOUND'
+        ELSE 'REQUEST FOUND'
+    END AS request_mapping,
+    COUNT(*) AS total_sessions
+FROM cern.chat_session s
+JOIN cern.chat_journey j
+    ON j.journey_id = s.journey_id
+LEFT JOIN cern.customer_communication_request r
+    ON r.ref_batch_id = s.ref_batch_id
+   AND r.id = s.request_id
+   AND r.child_id = s.child_id
+WHERE s.ref_batch_id = '1788764663895'
+  AND j.name = 'NOT_MET_AMB'
+GROUP BY
+    s.channel,
+    r.channel,
+    CASE
+        WHEN r.id IS NULL THEN 'REQUEST NOT FOUND'
+        ELSE 'REQUEST FOUND'
+    END
+ORDER BY total_sessions DESC;
+
+
+--q3
+WITH sessions AS (
+    SELECT
+        s.session_id,
+        s.journey_id,
+        s.current_node_id
+    FROM cern.chat_session s
+    JOIN cern.chat_journey j
+        ON j.journey_id = s.journey_id
+    WHERE s.ref_batch_id = '1788764663895'
+      AND j.name = 'NOT_MET_AMB'
+),
+visits AS (
+    SELECT
+        s.session_id,
+        n.node_code
+    FROM sessions s
+    JOIN cern.chat_node_history h
+        ON h.session_id = s.session_id
+    JOIN cern.chat_node n
+        ON n.node_id = h.node_id
+       AND n.journey_id = s.journey_id
+
+    UNION
+
+    SELECT
+        s.session_id,
+        n.node_code
+    FROM sessions s
+    JOIN cern.chat_node n
+        ON n.node_id = s.current_node_id
+       AND n.journey_id = s.journey_id
+)
+SELECT
+    node_code,
+    COUNT(DISTINCT session_id) AS sessions
+FROM visits
+GROUP BY node_code
+ORDER BY sessions DESC;
+
+--q4
+
+
