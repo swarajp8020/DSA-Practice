@@ -1,3 +1,19 @@
+SELECT
+    table_name,
+    column_name,
+    data_type,
+    character_maximum_length,
+    is_nullable,
+    column_default
+FROM information_schema.columns
+WHERE table_schema = 'cern'
+AND table_name IN (
+    'chat_session',
+    'chat_node_history'
+)
+AND is_nullable = 'NO'
+ORDER BY table_name, ordinal_position;
+
 -- UAT only. DBeaver Auto mode. Select this entire file and Execute SQL Statement.
 -- Run ROLLBACK separately first if an earlier transaction is aborted.
 -- Set dry_run to false only after reviewing a successful preview. Auto mode saves immediately.
