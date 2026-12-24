@@ -1,14 +1,14 @@
 -- One-time DBA deployment. Run separately in Auto mode. Builds the initial snapshot.
-CREATE MATERIALIZED VIEW cern.outreach_funnel_daily_v1 AS
+CREATE MATERIALIZED VIEW cern.outreach_funnel_daily_v2 AS
 WITH linked AS (
-    SELECT s.ref_batch_id, j.name AS use_case, s.business_dt, s.session_id,
+    SELECT s.ref_batch_id, CAST('NOT_MET_AMB' AS text) AS use_case, s.business_dt, s.session_id,
            s.journey_id, s.status, s.current_node_id,
            upper(trim(r.channel)) AS rc, upper(trim(s.channel)) AS sc
     FROM cern.chat_session s
     JOIN cern.chat_journey j ON j.journey_id = s.journey_id
     LEFT JOIN cern.customer_communication_request r
       ON r.ref_batch_id = s.ref_batch_id AND r.id = s.request_id AND r.child_id = s.child_id
-    WHERE j.name = 'NOT_MET_AMB' AND s.ref_batch_id IS NOT NULL
+    WHERE j.name IN ('NOT_MET_AMB','NOT_MET_AMB_DYNAMIC') AND s.ref_batch_id IS NOT NULL
       
 ), resolved AS (
     SELECT l.*,
@@ -52,9 +52,9 @@ WITH linked AS (
            coalesce(sum(pay_now),0) AS pay_count, coalesce(sum(soon),0) AS soon_count,
            coalesce(sum(unaware),0) AS unaware_count, coalesce(sum(low_use),0) AS low_count
     FROM marked GROUP BY ref_batch_id, use_case, business_dt, channel;
-CREATE UNIQUE INDEX outreach_funnel_daily_v1_key
-ON cern.outreach_funnel_daily_v1 (ref_batch_id, use_case, business_dt, channel);
-CREATE INDEX outreach_funnel_daily_v1_date
-ON cern.outreach_funnel_daily_v1 (business_dt, channel, ref_batch_id);
-ANALYZE cern.outreach_funnel_daily_v1;
+CREATE UNIQUE INDEX outreach_funnel_daily_v2_key
+ON cern.outreach_funnel_daily_v2 (ref_batch_id, use_case, business_dt, channel);
+CREATE INDEX outreach_funnel_daily_v2_date
+ON cern.outreach_funnel_daily_v2 (business_dt, channel, ref_batch_id);
+ANALYZE cern.outreach_funnel_daily_v2;
 -- Grant SELECT on the view to the reporting application role per environment.
