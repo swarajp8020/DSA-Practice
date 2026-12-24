@@ -9,6 +9,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -17,8 +18,73 @@ public class OutreachReportingRepository {
     @PersistenceContext
     private EntityManager entityManager;
 
-    private static final String SQL = """
-        -- Query 04, counts only. Both current and historical nodes contribute.
+    @Value("${communication.reporting.funnel.snapshot-enabled:false}")
+    private boolean snapshotEnabled;
+
+    private static final String SNAPSHOT = """
+        WITH eligible AS (
+            SELECT * FROM cern.outreach_funnel_daily_v1 s
+            WHERE 1=1 /*BASE_FILTERS*/ /*CHANNEL_FILTER*/
+        ), batches AS (
+            SELECT ref_batch_id, use_case,
+                   CASE WHEN min(business_dt) = max(business_dt) THEN min(business_dt) END AS business_dt
+            FROM eligible GROUP BY ref_batch_id, use_case
+        ), selected AS (
+            SELECT * FROM batches
+            ORDER BY business_dt DESC NULLS LAST, ref_batch_id DESC, use_case
+            LIMIT :pageSize OFFSET :pageOffset
+        ), results AS (
+            SELECT b.ref_batch_id, b.use_case, b.business_dt, e.channel,
+                   CAST(sum(e.total_sessions) AS bigint) AS total_sessions,
+                   CAST(sum(e.not_started) AS bigint) AS not_started,
+                   CAST(sum(e.menu_count) AS bigint) AS menu_count,
+                   CAST(sum(e.chose_any) AS bigint) AS chose_any,
+                   CAST(sum(e.no_node) AS bigint) AS no_node,
+                   CAST(sum(e.multiple) AS bigint) AS multiple,
+                   CAST(sum(e.pay_count) AS bigint) AS pay_count,
+                   CAST(sum(e.soon_count) AS bigint) AS soon_count,
+                   CAST(sum(e.unaware_count) AS bigint) AS unaware_count,
+                   CAST(sum(e.low_count) AS bigint) AS low_count
+            FROM selected b JOIN eligible e USING (ref_batch_id, use_case)
+            GROUP BY b.ref_batch_id, b.use_case, b.business_dt, e.channel
+        """;
+
+    private static final String LIVE_PAGE_FIRST = """
+        WITH eligible AS (
+            SELECT s.ref_batch_id, j.name AS use_case, s.business_dt
+            FROM cern.chat_session s
+            JOIN cern.chat_journey j ON j.journey_id = s.journey_id
+            WHERE j.name = 'NOT_MET_AMB' AND s.ref_batch_id IS NOT NULL /*BASE_FILTERS*/
+        ), batches AS (
+            SELECT ref_batch_id, use_case,
+                   CASE WHEN min(business_dt) = max(business_dt) THEN min(business_dt) END AS business_dt
+            FROM eligible GROUP BY ref_batch_id, use_case
+        ), selected AS (
+            SELECT * FROM batches
+            ORDER BY business_dt DESC NULLS LAST, ref_batch_id DESC, use_case
+            LIMIT :pageSize OFFSET :pageOffset
+        ), linked AS (
+            SELECT b.ref_batch_id, b.use_case, b.business_dt, s.session_id,
+                   s.journey_id, s.status, s.current_node_id,
+                   upper(trim(r.channel)) AS rc, upper(trim(s.channel)) AS sc
+            FROM selected b JOIN cern.chat_session s ON s.ref_batch_id = b.ref_batch_id
+            JOIN cern.chat_journey j ON j.journey_id = s.journey_id AND j.name = b.use_case
+            LEFT JOIN cern.customer_communication_request r
+              ON r.ref_batch_id = s.ref_batch_id AND r.id = s.request_id AND r.child_id = s.child_id
+            WHERE 1=1 /*BASE_FILTERS*/
+        ), sessions AS (
+            SELECT l.*,
+                   CASE WHEN rc IN ('WA','WHATSAPP') THEN 'WHATSAPP'
+                        WHEN rc IN ('E-MAIL','EMAIL') THEN 'EMAIL'
+                        WHEN rc = 'SMS' THEN 'SMS'
+                        WHEN sc IN ('WA','WHATSAPP') THEN 'WHATSAPP'
+                        WHEN sc IN ('E-MAIL','EMAIL') THEN 'EMAIL'
+                        WHEN sc = 'SMS' THEN 'SMS'
+                        ELSE 'UNKNOWN' END AS channel
+            FROM linked l
+        """;
+
+    private static final String LIVE_FILTER_FIRST = """
         WITH linked AS (
             SELECT s.ref_batch_id, j.name AS use_case, s.business_dt, s.session_id,
                    s.journey_id, s.status, s.current_node_id,
@@ -54,6 +120,9 @@ public class OutreachReportingRepository {
                    b.ref_batch_id, b.use_case, b.business_dt
             FROM selected b JOIN eligible e
               ON e.ref_batch_id = b.ref_batch_id AND e.use_case = b.use_case
+        """;
+
+    private static final String VISITS = """
         ), visits AS (
             SELECT s.session_id, n.node_code FROM sessions s
             JOIN cern.chat_node_history h ON h.session_id = s.session_id
@@ -84,6 +153,9 @@ public class OutreachReportingRepository {
                    coalesce(sum(pay_now),0) AS pay_count, coalesce(sum(soon),0) AS soon_count,
                    coalesce(sum(unaware),0) AS unaware_count, coalesce(sum(low_use),0) AS low_count
             FROM marked GROUP BY ref_batch_id, use_case, business_dt, channel
+        """;
+
+    private static final String OUTPUT = """
         )
         -- Preserve the true total even for an out-of-range page.
         SELECT t.batch_count, r.ref_batch_id, r.use_case, r.business_dt, r.channel,
@@ -101,6 +173,7 @@ public class OutreachReportingRepository {
 
     @Transactional(readOnly = true)
     public Result fetch(OutreachReportRequest request) {
+        request.validate();
         String filters = "";
         if (request.outreachId() != null) filters += " AND s.ref_batch_id = :batchId";
         if (request.businessDate() != null) filters += " AND s.business_dt = :businessDate";
@@ -108,7 +181,10 @@ public class OutreachReportingRepository {
         String channelFilter = request.channel().isEmpty() ? "" :
                 IntStream.range(0, request.channel().size()).mapToObj(i -> ":ch" + i)
                         .collect(Collectors.joining(", ", " AND channel IN (", ")"));
-        Query query = entityManager.createNativeQuery(SQL.replace("/*BASE_FILTERS*/", filters)
+        // A channel filter changes batch eligibility and the reported date.
+        String sql = snapshotEnabled ? SNAPSHOT + OUTPUT
+                : (request.channel().isEmpty() ? LIVE_PAGE_FIRST : LIVE_FILTER_FIRST) + VISITS + OUTPUT;
+        Query query = entityManager.createNativeQuery(sql.replace("/*BASE_FILTERS*/", filters)
                 .replace("/*CHANNEL_FILTER*/", channelFilter));
         if (request.outreachId() != null) query.setParameter("batchId", request.outreachId());
         if (request.businessDate() != null) query.setParameter("businessDate", request.businessDate());

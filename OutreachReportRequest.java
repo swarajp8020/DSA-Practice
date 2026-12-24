@@ -26,7 +26,10 @@ public record OutreachReportRequest(
 
     private static List<String> normalize(List<String> values) {
         if (values == null) return List.of();
-        return values.stream().map(v -> v.strip().toUpperCase(Locale.ROOT)).distinct().toList();
+        return values.stream().map(v -> v == null ? "" : v)
+                .flatMap(v -> java.util.Arrays.stream(v.split(",", -1)))
+                .map(String::strip)
+                .map(v -> v.toUpperCase(Locale.ROOT)).distinct().toList();
     }
 
     public void validate() {
