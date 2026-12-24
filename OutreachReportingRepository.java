@@ -23,7 +23,7 @@ public class OutreachReportingRepository {
 
     private static final String SNAPSHOT = """
         WITH eligible AS (
-            SELECT * FROM cern.outreach_funnel_daily_v1 s
+            SELECT * FROM cern.outreach_funnel_daily_v2 s
             WHERE 1=1 /*BASE_FILTERS*/ /*CHANNEL_FILTER*/
         ), batches AS (
             SELECT ref_batch_id, use_case,
@@ -51,10 +51,10 @@ public class OutreachReportingRepository {
 
     private static final String LIVE_PAGE_FIRST = """
         WITH eligible AS (
-            SELECT s.ref_batch_id, j.name AS use_case, s.business_dt
+            SELECT s.ref_batch_id, CAST('NOT_MET_AMB' AS text) AS use_case, s.business_dt
             FROM cern.chat_session s
             JOIN cern.chat_journey j ON j.journey_id = s.journey_id
-            WHERE j.name = 'NOT_MET_AMB' AND s.ref_batch_id IS NOT NULL /*BASE_FILTERS*/
+            WHERE j.name IN ('NOT_MET_AMB','NOT_MET_AMB_DYNAMIC') AND s.ref_batch_id IS NOT NULL /*BASE_FILTERS*/
         ), batches AS (
             SELECT ref_batch_id, use_case,
                    CASE WHEN min(business_dt) = max(business_dt) THEN min(business_dt) END AS business_dt
@@ -68,7 +68,7 @@ public class OutreachReportingRepository {
                    s.journey_id, s.status, s.current_node_id,
                    upper(trim(r.channel)) AS rc, upper(trim(s.channel)) AS sc
             FROM selected b JOIN cern.chat_session s ON s.ref_batch_id = b.ref_batch_id
-            JOIN cern.chat_journey j ON j.journey_id = s.journey_id AND j.name = b.use_case
+            JOIN cern.chat_journey j ON j.journey_id = s.journey_id AND j.name IN ('NOT_MET_AMB','NOT_MET_AMB_DYNAMIC')
             LEFT JOIN cern.customer_communication_request r
               ON r.ref_batch_id = s.ref_batch_id AND r.id = s.request_id AND r.child_id = s.child_id
             WHERE 1=1 /*BASE_FILTERS*/
@@ -86,14 +86,14 @@ public class OutreachReportingRepository {
 
     private static final String LIVE_FILTER_FIRST = """
         WITH linked AS (
-            SELECT s.ref_batch_id, j.name AS use_case, s.business_dt, s.session_id,
+            SELECT s.ref_batch_id, CAST('NOT_MET_AMB' AS text) AS use_case, s.business_dt, s.session_id,
                    s.journey_id, s.status, s.current_node_id,
                    upper(trim(r.channel)) AS rc, upper(trim(s.channel)) AS sc
             FROM cern.chat_session s
             JOIN cern.chat_journey j ON j.journey_id = s.journey_id
             LEFT JOIN cern.customer_communication_request r
               ON r.ref_batch_id = s.ref_batch_id AND r.id = s.request_id AND r.child_id = s.child_id
-            WHERE j.name = 'NOT_MET_AMB' AND s.ref_batch_id IS NOT NULL
+            WHERE j.name IN ('NOT_MET_AMB','NOT_MET_AMB_DYNAMIC') AND s.ref_batch_id IS NOT NULL
               /*BASE_FILTERS*/
         ), resolved AS (
             SELECT l.*,
@@ -177,7 +177,7 @@ public class OutreachReportingRepository {
         String filters = "";
         if (request.outreachId() != null) filters += " AND s.ref_batch_id = :batchId";
         if (request.businessDate() != null) filters += " AND s.business_dt = :businessDate";
-        // The only enabled funnel is NOT_MET_AMB. The controller rejects other use cases.
+        // Both allowed journey names belong to the same public NOT_MET_AMB funnel.
         String channelFilter = request.channel().isEmpty() ? "" :
                 IntStream.range(0, request.channel().size()).mapToObj(i -> ":ch" + i)
                         .collect(Collectors.joining(", ", " AND channel IN (", ")"));
