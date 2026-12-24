@@ -19,7 +19,9 @@ public record OutreachReportRequest(
     public OutreachReportRequest {
         page = page == null ? 0 : page;
         size = size == null ? 20 : size;
-        useCase = normalize(useCase);
+        useCase = normalize(useCase).stream()
+                .map(v -> "NOT_MET_AMB_DYNAMIC".equals(v) ? "NOT_MET_AMB" : v)
+                .distinct().toList();
         channel = normalize(channel);
         if (outreachId != null) outreachId = outreachId.strip();
     }
