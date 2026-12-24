@@ -1,6 +1,0 @@
--- DBA review only. Uncomment individually after checking plans and existing indexes.
--- Run separately in Auto mode. For partitioned parents use a DBA-managed per-partition rollout.
--- CREATE INDEX CONCURRENTLY funnel_s_date ON cern.chat_session (business_dt,journey_id,ref_batch_id);
--- CREATE INDEX CONCURRENTLY funnel_s_batch ON cern.chat_session (ref_batch_id,business_dt,journey_id);
--- CREATE INDEX CONCURRENTLY funnel_h_session ON cern.chat_node_history (session_id,node_id);
--- CREATE INDEX CONCURRENTLY funnel_r_link ON cern.customer_communication_request (ref_batch_id,id,child_id) INCLUDE (channel);
