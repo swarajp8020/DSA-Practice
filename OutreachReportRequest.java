@@ -1,4 +1,4 @@
-package com.cern.communication.dto.request;
+package com.cern.analytics.dto.request;
 
 import java.time.LocalDate;
 import java.util.List;
@@ -14,13 +14,16 @@ public record OutreachReportRequest(
         @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate businessDate,
         List<String> channel,
         Integer page,
-        Integer size) {
+        Integer size,
+        Long journeyId,
+        String refBatchId) {
 
     public OutreachReportRequest {
+        if (refBatchId != null) refBatchId = refBatchId.strip();
         page = page == null ? 0 : page;
         size = size == null ? 20 : size;
         useCase = normalize(useCase).stream()
-                .map(v -> "NOT_MET_AMB_DYNAMIC".equals(v) ? "NOT_MET_AMB" : v)
+                .map(v -> ("AMB".equals(v) || "NOT_MET_AMB_DYNAMIC".equals(v)) ? "NOT_MET_AMB" : v)
                 .distinct().toList();
         channel = normalize(channel);
         if (outreachId != null) outreachId = outreachId.strip();
@@ -34,8 +37,14 @@ public record OutreachReportRequest(
                 .map(v -> v.toUpperCase(Locale.ROOT)).distinct().toList();
     }
 
+    public String batchKey() {
+        return refBatchId == null ? outreachId : refBatchId;
+    }
+
     public void validate() {
-        if (businessDate == null) invalid("businessDate is required (yyyy-MM-dd)");
+        if (refBatchId != null && refBatchId.isBlank()) invalid("Blank refBatchId");
+        if (refBatchId != null && outreachId != null && !refBatchId.equals(outreachId))
+            invalid("Conflicting refBatchId and outreachId");
         if (page < 0 || size < 1 || size > 100) invalid("Require page >= 0 and size between 1 and 100");
         if (outreachId != null && outreachId.isBlank()) invalid("Blank outreachId");
         if (!Set.of("NOT_MET_AMB").containsAll(useCase)) invalid("Unsupported reporting useCase");
