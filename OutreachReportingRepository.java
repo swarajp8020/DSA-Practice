@@ -24,29 +24,16 @@ public class OutreachReportingRepository {
     private static final String SNAPSHOT = """
         WITH eligible AS (
             SELECT * FROM cern.outreach_funnel_daily_v2 s
-            WHERE 1=1 /*BASE_FILTERS*/ /*CHANNEL_FILTER*/
+            WHERE s.business_dt = :businessDate /*BATCH_FILTER*/ /*CHANNEL_FILTER*/
         ), batches AS (
-            SELECT ref_batch_id, use_case,
-                   CASE WHEN min(business_dt) = max(business_dt) THEN min(business_dt) END AS business_dt
-            FROM eligible GROUP BY ref_batch_id, use_case
+            SELECT DISTINCT ref_batch_id, use_case, business_dt FROM eligible
         ), selected AS (
             SELECT * FROM batches
             ORDER BY business_dt DESC NULLS LAST, ref_batch_id DESC, use_case
             LIMIT :pageSize OFFSET :pageOffset
         ), results AS (
-            SELECT b.ref_batch_id, b.use_case, b.business_dt, e.channel,
-                   CAST(sum(e.total_sessions) AS bigint) AS total_sessions,
-                   CAST(sum(e.not_started) AS bigint) AS not_started,
-                   CAST(sum(e.menu_count) AS bigint) AS menu_count,
-                   CAST(sum(e.chose_any) AS bigint) AS chose_any,
-                   CAST(sum(e.no_node) AS bigint) AS no_node,
-                   CAST(sum(e.multiple) AS bigint) AS multiple,
-                   CAST(sum(e.pay_count) AS bigint) AS pay_count,
-                   CAST(sum(e.soon_count) AS bigint) AS soon_count,
-                   CAST(sum(e.unaware_count) AS bigint) AS unaware_count,
-                   CAST(sum(e.low_count) AS bigint) AS low_count
-            FROM selected b JOIN eligible e USING (ref_batch_id, use_case)
-            GROUP BY b.ref_batch_id, b.use_case, b.business_dt, e.channel
+            SELECT e.* FROM selected b JOIN eligible e
+              USING (ref_batch_id, use_case, business_dt)
         """;
 
     private static final String LIVE_PAGE_FIRST = """
@@ -54,11 +41,9 @@ public class OutreachReportingRepository {
             SELECT s.ref_batch_id, CAST('NOT_MET_AMB' AS text) AS use_case, s.business_dt
             FROM cern.chat_session s
             JOIN cern.chat_journey j ON j.journey_id = s.journey_id
-            WHERE j.name IN ('NOT_MET_AMB','NOT_MET_AMB_DYNAMIC') AND s.ref_batch_id IS NOT NULL /*BASE_FILTERS*/
+            WHERE j.name IN ('NOT_MET_AMB','NOT_MET_AMB_DYNAMIC') AND s.ref_batch_id IS NOT NULL AND s.business_dt = :businessDate /*BATCH_FILTER*/
         ), batches AS (
-            SELECT ref_batch_id, use_case,
-                   CASE WHEN min(business_dt) = max(business_dt) THEN min(business_dt) END AS business_dt
-            FROM eligible GROUP BY ref_batch_id, use_case
+            SELECT DISTINCT ref_batch_id, use_case, business_dt FROM eligible
         ), selected AS (
             SELECT * FROM batches
             ORDER BY business_dt DESC NULLS LAST, ref_batch_id DESC, use_case
@@ -71,7 +56,7 @@ public class OutreachReportingRepository {
             JOIN cern.chat_journey j ON j.journey_id = s.journey_id AND j.name IN ('NOT_MET_AMB','NOT_MET_AMB_DYNAMIC')
             LEFT JOIN cern.customer_communication_request r
               ON r.ref_batch_id = s.ref_batch_id AND r.id = s.request_id AND r.child_id = s.child_id
-            WHERE 1=1 /*BASE_FILTERS*/
+            WHERE s.business_dt = :businessDate /*BATCH_FILTER*/
         ), sessions AS (
             SELECT l.*,
                    CASE WHEN rc IN ('WA','WHATSAPP') THEN 'WHATSAPP'
@@ -94,7 +79,7 @@ public class OutreachReportingRepository {
             LEFT JOIN cern.customer_communication_request r
               ON r.ref_batch_id = s.ref_batch_id AND r.id = s.request_id AND r.child_id = s.child_id
             WHERE j.name IN ('NOT_MET_AMB','NOT_MET_AMB_DYNAMIC') AND s.ref_batch_id IS NOT NULL
-              /*BASE_FILTERS*/
+              AND s.business_dt = :businessDate /*BATCH_FILTER*/
         ), resolved AS (
             SELECT l.*,
                    CASE WHEN rc IN ('WA','WHATSAPP') THEN 'WHATSAPP'
@@ -108,9 +93,7 @@ public class OutreachReportingRepository {
         ), eligible AS (
             SELECT * FROM resolved WHERE 1=1 /*CHANNEL_FILTER*/
         ), batches AS (
-            SELECT ref_batch_id, use_case,
-                   CASE WHEN min(business_dt) = max(business_dt) THEN min(business_dt) END AS business_dt
-            FROM eligible GROUP BY ref_batch_id, use_case
+            SELECT DISTINCT ref_batch_id, use_case, business_dt FROM eligible
         ), selected AS (
             SELECT * FROM batches
             ORDER BY business_dt DESC NULLS LAST, ref_batch_id DESC, use_case
@@ -176,25 +159,37 @@ public class OutreachReportingRepository {
         request.validate();
         String filters = "";
         if (request.outreachId() != null) filters += " AND s.ref_batch_id = :batchId";
-        if (request.businessDate() != null) filters += " AND s.business_dt = :businessDate";
+
         // Both allowed journey names belong to the same public NOT_MET_AMB funnel.
         String channelFilter = request.channel().isEmpty() ? "" :
                 IntStream.range(0, request.channel().size()).mapToObj(i -> ":ch" + i)
                         .collect(Collectors.joining(", ", " AND channel IN (", ")"));
-        // A channel filter changes batch eligibility and the reported date.
+        // Channel filtering must precede batch pagination when channels are requested.
         String sql = snapshotEnabled ? SNAPSHOT + OUTPUT
                 : (request.channel().isEmpty() ? LIVE_PAGE_FIRST : LIVE_FILTER_FIRST) + VISITS + OUTPUT;
-        Query query = entityManager.createNativeQuery(sql.replace("/*BASE_FILTERS*/", filters)
+        Query query = entityManager.createNativeQuery(sql.replace("/*BATCH_FILTER*/", filters)
                 .replace("/*CHANNEL_FILTER*/", channelFilter));
         if (request.outreachId() != null) query.setParameter("batchId", request.outreachId());
-        if (request.businessDate() != null) query.setParameter("businessDate", request.businessDate());
+        query.setParameter("businessDate", request.businessDate());
         for (int i = 0; i < request.channel().size(); i++)
             query.setParameter("ch" + i, request.channel().get(i));
         query.setParameter("pageSize", request.size());
         query.setParameter("pageOffset", (long) request.page() * request.size());
         List<Row> rows = new ArrayList<>();
         long total = 0;
-        for (Object item : query.getResultList()) {
+        long started = System.nanoTime();
+        List<?> result;
+        try {
+            result = query.getResultList();
+        } finally {
+            long elapsedMs = (System.nanoTime() - started) / 1_000_000;
+            System.getLogger(OutreachReportingRepository.class.getName()).log(
+                    elapsedMs >= 1000 ? System.Logger.Level.WARNING : System.Logger.Level.DEBUG,
+                    "Funnel query ms={0}, snapshot={1}, date={2}, channelCount={3}, batchFiltered={4}",
+                    elapsedMs, snapshotEnabled, request.businessDate(), request.channel().size(),
+                    request.outreachId() != null);
+        }
+        for (Object item : result) {
             Object[] v = (Object[]) item;
             total = number(v[0]);
             if (v[1] == null) continue;

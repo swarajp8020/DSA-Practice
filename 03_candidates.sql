@@ -1,0 +1,10 @@
+-- Optional, disabled by default. Review inventory and plans first.
+-- Only for ordinary tables. DBeaver Auto, one statement at a time, outside BEGIN.
+-- For partitioned parents (relkind p) review partition indexes and rollout with DBA.
+-- A. Selective date scan or batch lookup. Test this first if no equivalent exists.
+-- CREATE INDEX CONCURRENTLY idx_funnel_session_date_batch_journey ON cern.chat_session (business_dt, ref_batch_id, journey_id);
+-- B. Only if history lookups are expensive and no suitable session_id index exists.
+-- CREATE INDEX CONCURRENTLY idx_funnel_history_session_node ON cern.chat_node_history (session_id, node_id);
+-- C. Skip if the primary key or another index already covers these equality keys.
+-- CREATE INDEX CONCURRENTLY idx_funnel_request_link ON cern.customer_communication_request (ref_batch_id, id, child_id);
+-- Recheck indisvalid and indisready. Repeat 02 after each change.

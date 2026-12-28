@@ -35,6 +35,7 @@ public record OutreachReportRequest(
     }
 
     public void validate() {
+        if (businessDate == null) invalid("businessDate is required (yyyy-MM-dd)");
         if (page < 0 || size < 1 || size > 100) invalid("Require page >= 0 and size between 1 and 100");
         if (outreachId != null && outreachId.isBlank()) invalid("Blank outreachId");
         if (!Set.of("NOT_MET_AMB").containsAll(useCase)) invalid("Unsupported reporting useCase");
